@@ -4,8 +4,23 @@ Local training coach: reads your Garmin data, asks a local LLM (`qwen3:8b` via O
 
 ## Setup
 
-- Python packages: `garminconnect`, `pydantic`
-- [Ollama](https://ollama.com) running locally with `qwen3:8b` (`ollama pull qwen3:8b`)
+Requires Python 3.13 and about 5 GB of disk space for the model.
+
+1. Get the code and go into the folder:
+   ```
+   git clone <repo url>
+   cd PesonalTrainer
+   ```
+2. Install the Python packages:
+   ```
+   pip install -r requirements.txt
+   ```
+3. Install [Ollama](https://ollama.com/download) and open it, so it runs in the background.
+4. Download the model (about 5 GB):
+   ```
+   ollama pull qwen3:8b
+   ```
+5. Check that it's there: `ollama list` should show `qwen3:8b`.
 
 ## Usage
 
