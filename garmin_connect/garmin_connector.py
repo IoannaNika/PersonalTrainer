@@ -5,7 +5,7 @@ import json
 import urllib.request
 from datetime import datetime, timedelta
 
-from workout_format import close_exercises, describe_workout, match_exercise, to_garmin_workout
+from workout_format import close_exercises, describe_workout, is_held_exercise, match_exercise, to_garmin_workout
 
 
 OLLAMA_URL = "http://localhost:11434/api/chat"
@@ -43,16 +43,17 @@ RUNNING_WORKOUT = {
     },
     "required": ["sport", "name", "why", "steps"],
 }
-EXERCISE = {  # each exercise has either reps or seconds (e.g. a plank)
+EXERCISE = {
     "type": "object",
     "properties": {
         "exercise": {"type": "string"},
         "sets": {"type": "integer"},
-        "reps": {"type": "integer"},
-        "seconds": {"type": "integer"},
+        # unit comes before amount, so the model decides what kind of number it is first
+        "unit": {"type": "string", "enum": ["reps", "seconds"]},
+        "amount": {"type": "integer"},  # reps per set, or seconds per set
         "rest_seconds": {"type": "integer"},
     },
-    "required": ["exercise", "sets", "rest_seconds"],
+    "required": ["exercise", "sets", "unit", "amount", "rest_seconds"],
 }
 STRENGTH_WORKOUT = {
     "type": "object",
@@ -85,7 +86,9 @@ Answer with:
   "repeat" (number of times) and its "steps".
 - For strength, exercises: common English exercise names as used in Garmin Connect
   (e.g. "Goblet Squat", "Push Up", "Plank"), with sets, rest_seconds between sets, and
-  either reps (counted exercises) or seconds (held exercises like a plank), not both.
+  the unit that fits the exercise: "reps" for exercises you count (squats, push-ups,
+  lunges), "seconds" for exercises you hold (planks, stretches, wall sits, carries).
+  Examples: Squat 3 x 12 reps; Plank 3 x 45 seconds; Hamstring Stretch 2 x 30 seconds.
 - If the request gives a duration, it is the total time including warm-up and cool-down."""
 
 
@@ -117,7 +120,11 @@ def ask_model(system_prompt, user_message, schema):
 
 
 def _fix_exercise_names(workout, user_request):
-    """Replace exercise names Garmin doesn't know with a catalogue name the model picks."""
+    """Replace exercise names Garmin doesn't know with a catalogue name the model picks.
+
+    The options are written in the question: the schema's enum only blocks other answers,
+    the model can't see it while thinking (without the list it picked "Bench Press" for a squat).
+    """
     for item in workout.get("exercises", []):
         entry = match_exercise(item["exercise"])
         if entry:
@@ -126,21 +133,35 @@ def _fix_exercise_names(workout, user_request):
         options = close_exercises(item["exercise"])
         if not options:
             raise ValueError(f"No exercise in Garmin's catalogue resembles '{item['exercise']}'")
-        amount = f"{item['seconds']} s" if item.get("seconds") else f"{item.get('reps')} reps"
+        how = "held still for time" if item["unit"] == "seconds" else "counted in reps"
         choice = ask_model(
             "You pick exercises from Garmin's catalogue. Answer only with one of the allowed names.",
             f"The athlete asked for: {user_request}\n"
-            f"The workout includes '{item['exercise']}' ({item['sets']} x {amount}), "
-            f"but that name is not in Garmin's catalogue. "
-            f"Pick the catalogue exercise that is closest to it for this workout.",
-            {  # the enum makes it impossible to answer with a name outside the list
-                "type": "object",
-                "properties": {"exercise": {"type": "string", "enum": options}},
-                "required": ["exercise"],
-            },
-        )
-        print(f"  '{item['exercise']}' is not in Garmin's catalogue -> using '{choice['exercise']}'")
-        item["exercise"] = choice["exercise"]
+            f"The workout includes '{item['exercise']}' ({item['sets']} x {item['amount']} "
+            f"{item['unit']}, {how}), but that name is not in Garmin's exercise catalogue.\n"
+            f"Pick the exercise from this list that is closest to it (same muscles, done the same way):\n"
+            + "\n".join(options),
+            {"type": "object", "properties": {"exercise": {"type": "string", "enum": options}},
+             "required": ["exercise"]},  # the enum makes any other name impossible
+        )["exercise"]
+        print(f"  '{item['exercise']}' is not in Garmin's catalogue -> using '{choice}'")
+        item["exercise"] = choice
+    return workout
+
+
+def _fix_units(workout, user_request):
+    """Held exercises (planks, stretches, ...) must be timed: ask the model for seconds if it gave reps."""
+    for item in workout.get("exercises", []):
+        if item["unit"] == "reps" and is_held_exercise(item["exercise"]):
+            answer = ask_model(
+                "You are a strength coach. Answer only with the number asked for.",
+                f"The athlete asked for: {user_request}\n"
+                f"'{item['exercise']}' is held for time, not counted in reps. "
+                f"How many seconds should each of the {item['sets']} sets last?",
+                {"type": "object", "properties": {"seconds": {"type": "integer"}}, "required": ["seconds"]},
+            )
+            print(f"  '{item['exercise']}' is held, not counted: {item['amount']} reps -> {answer['seconds']} seconds")
+            item["unit"], item["amount"] = "seconds", answer["seconds"]
     return workout
 
 
@@ -158,7 +179,8 @@ def build_workout(garmin, user_request):
         f"My request for today: {user_request}"
     )
     workout = ask_model(SYSTEM_PROMPT, user_message, WORKOUT_SCHEMA)
-    return _fix_exercise_names(workout, user_request)
+    workout = _fix_exercise_names(workout, user_request)
+    return _fix_units(workout, user_request)
 
 def send_to_garmin(garmin, garmin_workout, date):
     """Upload the workout to Garmin Connect and put it in the calendar on `date`.

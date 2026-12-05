@@ -63,6 +63,28 @@ def close_exercises(name, limit=15):
     return [name for _, _, name in sorted(scored)[:limit]]
 
 
+# Words that mean an exercise is held still for time, not counted in reps.
+# Checked against all 1527 catalogue names (2026-12-05). When unsure, the exercise is
+# NOT flagged: the model's choice then stands, so a miss is harmless.
+HELD_WORDS = {"stretch", "pose", "static", "isometric"}    # anywhere: "Hamstring Stretch"
+HELD_LAST_WORDS = {"plank", "sit", "hold", "carry"}        # "Side Plank", "Wall Sit" (not "Plank Jack", "Sit-up")
+# Words meaning there's movement too: "Curl with Static Hold", "Rolling Side Plank",
+# "Isometric-explosive Push-up", "Inchworm to Side Plank" are counted in reps
+MOVING_WORDS = {"with", "to", "and", "explosive", "plyometric", "rolling", "inching", "kick", "spiderman", "three"}
+
+
+def is_held_exercise(name):
+    """True if the exercise is clearly held for time (so it needs seconds, not reps)."""
+    words = _words(name)
+    if not words or MOVING_WORDS & set(words):
+        return False
+    return bool(HELD_WORDS & set(words)) or words[-1] in HELD_LAST_WORDS
+
+
+# Sanity limits per set: anything outside is a mistake, not a training choice
+AMOUNT_LIMITS = {"reps": (1, 100), "seconds": (5, 600)}
+
+
 # --- Running: pace ranges ---
 
 def _pace_seconds(pace):
@@ -150,20 +172,23 @@ def _to_strength_workout(workout):
             raise ValueError(f"'{item['exercise']}' is not in Garmin's exercise catalogue")
         if item["sets"] < 1:
             raise ValueError(f"'{item['exercise']}' has {item['sets']} sets")
-        if item.get("seconds"):
+        if item["unit"] == "reps" and is_held_exercise(item["exercise"]):
+            raise ValueError(f"'{item['exercise']}' is held for time but has {item['amount']} reps")
+        low, high = AMOUNT_LIMITS[item["unit"]]
+        if not low <= item["amount"] <= high:
+            raise ValueError(f"'{item['exercise']}': {item['amount']} {item['unit']} per set is not realistic")
+        if item["unit"] == "seconds":
             steps.append(create_strength_timed_set(
-                entry["category"], order, item["sets"], item["seconds"], item["rest_seconds"],
+                entry["category"], order, item["sets"], item["amount"], item["rest_seconds"],
                 exercise_name=entry["exercise"],
             ))
-            work_seconds = item["seconds"]
-        elif item.get("reps"):
-            steps.append(create_strength_set(
-                entry["category"], order, item["sets"], item["reps"], item["rest_seconds"],
-                exercise_name=entry["exercise"],
-            ))
-            work_seconds = item["reps"] * 3  # rough estimate: ~3 s per rep
+            work_seconds = item["amount"]
         else:
-            raise ValueError(f"'{item['exercise']}' has neither reps nor seconds")
+            steps.append(create_strength_set(
+                entry["category"], order, item["sets"], item["amount"], item["rest_seconds"],
+                exercise_name=entry["exercise"],
+            ))
+            work_seconds = item["amount"] * 3  # rough estimate: ~3 s per rep
         order += 3  # each set block uses 3 step numbers (group, exercise, rest)
         total_seconds += item["sets"] * (work_seconds + item["rest_seconds"])
     return StrengthWorkout(
@@ -193,6 +218,6 @@ def describe_workout(workout):
                 lines.append(f"  {step['type']:13} {step['minutes']:g} min @ {step['pace']} /km")
     else:
         for item in workout["exercises"]:
-            amount = f"{item['seconds']} s" if item.get("seconds") else f"{item.get('reps')} reps"
-            lines.append(f"  {item['exercise']:32} {item['sets']} x {amount}, rest {item['rest_seconds']} s")
+            amount = f"{item['amount']} s" if item["unit"] == "seconds" else f"{item['amount']} reps"
+            lines.append(f"  {item['exercise']:40} {item['sets']} x {amount}, rest {item['rest_seconds']} s")
     return "\n".join(lines)
