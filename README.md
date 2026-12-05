@@ -11,9 +11,11 @@ Local training coach: reads Garmin data, checks recovery, builds today's workout
 - `get_historical_workout_data_past_month`: all activities from the last 30 days, summarized (breathwork skipped)
 - `get_best_activity_records`: personal records for all sports, with dates
 - `qwen3:8b` downloaded, runs via Ollama
+- `build_workout`: asks `qwen3:8b` for a running or strength workout from a free-text request
+- Converts it to Garmin's format (`garmin_connect/workout_format.py`), asks for confirmation, uploads and schedules it for today
 
-**Not started**
-- `build_workout` (stub); no code calls `qwen3:8b` yet
+**Not tested yet**
+- Uploading to a real Garmin account
 
 ## Next steps
 

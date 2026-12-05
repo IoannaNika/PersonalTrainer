@@ -160,6 +160,20 @@ def build_workout(garmin, user_request):
     workout = ask_model(SYSTEM_PROMPT, user_message, WORKOUT_SCHEMA)
     return _fix_exercise_names(workout, user_request)
 
+def send_to_garmin(garmin, garmin_workout, date):
+    """Upload the workout to Garmin Connect and put it in the calendar on `date`.
+
+    Returns the new workout's ID. Errors are not swallowed: if Garmin rejects the
+    workout, you should see why.
+    """
+    uploaded = garmin.upload_workout(garmin_workout.to_dict())
+    workout_id = (uploaded or {}).get("workoutId")
+    if workout_id is None:
+        raise RuntimeError(f"Garmin accepted the upload but returned no workoutId: {uploaded}")
+    garmin.schedule_workout(workout_id, date)
+    return workout_id
+
+
 def connect_to_garmin(email, password):
     garmin = Garmin(email, password)
     try:
@@ -474,6 +488,15 @@ def main():
     garmin_workout = to_garmin_workout(workout)  # checks the workout; fails here if anything is wrong
     print()
     print(describe_workout(workout))
+    print()
+
+    if input("Send to Garmin? (y/n) ").strip().lower() != "y":
+        print("Not sent.")
+        return
+    today = get_current_date()
+    workout_id = send_to_garmin(garmin, garmin_workout, today)
+    print(f"Sent! '{workout['name']}' is in your Garmin calendar for {today} (workout ID {workout_id}).")
+    print("Sync your watch to get it there.")
 
 if __name__ == "__main__":
     main()
