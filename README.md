@@ -8,10 +8,12 @@ Local training coach: reads Garmin data, checks recovery, builds today's workout
 - Garmin login (`garmin_connect/garmin_connector.py`)
 - `get_user_current_condition`: stress, body battery, resting HR vs baseline, HRV, Training Readiness, sleep, VO2max, weight, last workout
 - `save_snapshot_to_file`
+- `get_historical_workout_data_past_month`: all activities from the last 30 days, summarized (breathwork skipped)
+- `get_best_activity_records`: personal records for all sports, with dates
+- `qwen3:8b` downloaded, runs via Ollama
 
 **Not started**
-- `build_workout`, `get_historical_workout_data_past_month`, `get_best_activity_records` (stubs)
-- `qwen3:8b` not downloaded
+- `build_workout` (stub); no code calls `qwen3:8b` yet
 
 ## Next steps
 
