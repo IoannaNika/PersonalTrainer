@@ -1,6 +1,6 @@
 # Personal Trainer
 
-Local running coach: reads Garmin data, checks recovery, builds today's run with a local LLM (`qwen3:8b` via Ollama).
+Local training coach: reads Garmin data, checks recovery, builds today's workout with a local LLM (`qwen3:8b` via Ollama).
 
 ## Status
 
@@ -11,12 +11,11 @@ Local running coach: reads Garmin data, checks recovery, builds today's run with
 
 **Not started**
 - `build_workout`, `get_historical_workout_data_past_month`, `get_best_activity_records` (stubs)
-- `user_data/profile.json` (empty)
 - `qwen3:8b` not downloaded
 
 ## Next steps
 
-**Goal:** build a running workout on demand, based on today's condition and recent runs.
+**Goal:** build a workout of the requested type (run, strength, ...) on demand, based on today's condition and recent activities.
 
 Approach still to be decided.
 
