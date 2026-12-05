@@ -5,6 +5,8 @@ import json
 import urllib.request
 from datetime import datetime, timedelta
 
+from workout_format import close_exercises, describe_workout, match_exercise, to_garmin_workout
+
 
 OLLAMA_URL = "http://localhost:11434/api/chat"
 MODEL = "qwen3:8b"
@@ -114,6 +116,34 @@ def ask_model(system_prompt, user_message, schema):
     return json.loads(answer["message"]["content"])
 
 
+def _fix_exercise_names(workout, user_request):
+    """Replace exercise names Garmin doesn't know with a catalogue name the model picks."""
+    for item in workout.get("exercises", []):
+        entry = match_exercise(item["exercise"])
+        if entry:
+            item["exercise"] = entry["name"]  # Garmin's exact spelling
+            continue
+        options = close_exercises(item["exercise"])
+        if not options:
+            raise ValueError(f"No exercise in Garmin's catalogue resembles '{item['exercise']}'")
+        amount = f"{item['seconds']} s" if item.get("seconds") else f"{item.get('reps')} reps"
+        choice = ask_model(
+            "You pick exercises from Garmin's catalogue. Answer only with one of the allowed names.",
+            f"The athlete asked for: {user_request}\n"
+            f"The workout includes '{item['exercise']}' ({item['sets']} x {amount}), "
+            f"but that name is not in Garmin's catalogue. "
+            f"Pick the catalogue exercise that is closest to it for this workout.",
+            {  # the enum makes it impossible to answer with a name outside the list
+                "type": "object",
+                "properties": {"exercise": {"type": "string", "enum": options}},
+                "required": ["exercise"],
+            },
+        )
+        print(f"  '{item['exercise']}' is not in Garmin's catalogue -> using '{choice['exercise']}'")
+        item["exercise"] = choice["exercise"]
+    return workout
+
+
 def build_workout(garmin, user_request):
     """Gather the athlete's data and let the model design today's workout."""
     today = get_current_date()
@@ -127,7 +157,8 @@ def build_workout(garmin, user_request):
         f"My data:\n{json.dumps(data, indent=2)}\n\n"
         f"My request for today: {user_request}"
     )
-    return ask_model(SYSTEM_PROMPT, user_message, WORKOUT_SCHEMA)
+    workout = ask_model(SYSTEM_PROMPT, user_message, WORKOUT_SCHEMA)
+    return _fix_exercise_names(workout, user_request)
 
 def connect_to_garmin(email, password):
     garmin = Garmin(email, password)
@@ -440,7 +471,9 @@ def main():
     user_request = input("What workout do you want today? ")
     print("Gathering your data and asking the coach (this can take a minute)...")
     workout = build_workout(garmin, user_request)
-    print(json.dumps(workout, indent=2))
+    garmin_workout = to_garmin_workout(workout)  # checks the workout; fails here if anything is wrong
+    print()
+    print(describe_workout(workout))
 
 if __name__ == "__main__":
     main()
