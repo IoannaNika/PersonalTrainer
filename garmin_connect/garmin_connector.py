@@ -2,7 +2,89 @@ from garminconnect import Garmin
 import argparse
 import getpass
 import json
+import urllib.request
 from datetime import datetime, timedelta
+
+
+OLLAMA_URL = "http://localhost:11434/api/chat"
+MODEL = "qwen3:8b"
+
+# --- The format the model must answer in (Ollama enforces it as a JSON schema) ---
+PACE = {  # "slowest-fastest" in min/km, e.g. "6:45-7:15"
+    "type": "string",
+    "pattern": r"^[0-9]{1,2}:[0-5][0-9]-[0-9]{1,2}:[0-5][0-9]$",
+}
+RUN_STEP = {
+    "type": "object",
+    "properties": {
+        "type": {"type": "string", "enum": ["warmup", "interval", "recovery", "cooldown"]},
+        "minutes": {"type": "number"},
+        "pace": PACE,
+    },
+    "required": ["type", "minutes", "pace"],
+}
+RUN_REPEAT = {  # e.g. 4 x (1 min fast + 2 min easy)
+    "type": "object",
+    "properties": {
+        "repeat": {"type": "integer"},
+        "steps": {"type": "array", "items": RUN_STEP},
+    },
+    "required": ["repeat", "steps"],
+}
+RUNNING_WORKOUT = {
+    "type": "object",
+    "properties": {
+        "sport": {"type": "string", "enum": ["running"]},
+        "name": {"type": "string"},
+        "why": {"type": "string"},  # before the steps, so the model reasons first
+        "steps": {"type": "array", "items": {"anyOf": [RUN_STEP, RUN_REPEAT]}},
+    },
+    "required": ["sport", "name", "why", "steps"],
+}
+EXERCISE = {  # each exercise has either reps or seconds (e.g. a plank)
+    "type": "object",
+    "properties": {
+        "exercise": {"type": "string"},
+        "sets": {"type": "integer"},
+        "reps": {"type": "integer"},
+        "seconds": {"type": "integer"},
+        "rest_seconds": {"type": "integer"},
+    },
+    "required": ["exercise", "sets", "rest_seconds"],
+}
+STRENGTH_WORKOUT = {
+    "type": "object",
+    "properties": {
+        "sport": {"type": "string", "enum": ["strength"]},
+        "name": {"type": "string"},
+        "why": {"type": "string"},
+        "exercises": {"type": "array", "items": EXERCISE},
+    },
+    "required": ["sport", "name", "why", "exercises"],
+}
+WORKOUT_SCHEMA = {"anyOf": [RUNNING_WORKOUT, STRENGTH_WORKOUT]}
+
+SYSTEM_PROMPT = """You are a personal coach for running and strength training.
+You get the athlete's Garmin data and their request, and you design ONE workout for today.
+
+The data:
+- condition: today's recovery (sleep, HRV, resting HR vs baseline, stress, body battery,
+  Garmin Training Readiness). null means no data.
+- recent_activities: every activity of the last 30 days (durations in minutes).
+- personal_records: best results, each with the date it was set. Old records may no
+  longer reflect current fitness.
+
+Answer with:
+- sport: "running" or "strength", whichever the request asks for.
+- name: a short workout name.
+- why: 1-3 sentences explaining your choice, referring to the data.
+- For running, steps: warmup / interval / recovery / cooldown, each with minutes and a
+  pace range "slowest-fastest" in min/km (e.g. "6:45-7:15"). Group repeated parts with
+  "repeat" (number of times) and its "steps".
+- For strength, exercises: common English exercise names as used in Garmin Connect
+  (e.g. "Goblet Squat", "Push Up", "Plank"), with sets, rest_seconds between sets, and
+  either reps (counted exercises) or seconds (held exercises like a plank), not both.
+- If the request gives a duration, it is the total time including warm-up and cool-down."""
 
 
 def save_snapshot_to_file(snapshot, filename):
@@ -10,9 +92,42 @@ def save_snapshot_to_file(snapshot, filename):
         json.dump(snapshot, f, indent=2)
     return
 
-def build_workout(garmin): 
-    # TODO: Implement the logic to build a workout based on the user's current condition and historical data
-    raise NotImplementedError
+
+def ask_model(system_prompt, user_message, schema):
+    """Send one chat to the local Ollama model and return its answer parsed as JSON."""
+    payload = {
+        "model": MODEL,
+        "messages": [
+            {"role": "system", "content": system_prompt},
+            {"role": "user", "content": user_message},
+        ],
+        "format": schema,  # forces the answer into this JSON shape
+        "stream": False,   # wait for the full answer instead of word by word
+    }
+    request = urllib.request.Request(
+        OLLAMA_URL,
+        data=json.dumps(payload).encode(),
+        headers={"Content-Type": "application/json"},
+    )
+    with urllib.request.urlopen(request, timeout=600) as response:
+        answer = json.load(response)
+    return json.loads(answer["message"]["content"])
+
+
+def build_workout(garmin, user_request):
+    """Gather the athlete's data and let the model design today's workout."""
+    today = get_current_date()
+    data = {
+        "today": today,
+        "condition": get_user_current_condition(garmin, today),
+        "recent_activities": get_historical_workout_data_past_month(garmin),
+        "personal_records": get_best_activity_records(garmin),
+    }
+    user_message = (
+        f"My data:\n{json.dumps(data, indent=2)}\n\n"
+        f"My request for today: {user_request}"
+    )
+    return ask_model(SYSTEM_PROMPT, user_message, WORKOUT_SCHEMA)
 
 def connect_to_garmin(email, password):
     garmin = Garmin(email, password)
@@ -88,6 +203,7 @@ def get_best_activity_records(garmin):
             "record": name,
             "result": _format_record_value(record["value"], unit),
             "date": date[:10] or None,  # YYYY-MM-DD
+            "days_ago": _days_ago(date),
         })
     return best
 
@@ -99,6 +215,7 @@ def _summarize_activity(activity):
     duration = activity.get("duration")  # seconds
     summary = {
         "date": activity.get("startTimeLocal"),
+        "days_ago": _days_ago(activity.get("startTimeLocal")),
         "type": (activity.get("activityType") or {}).get("typeKey"),
         "duration_min": round(duration / 60, 1) if duration else None,
         "average_hr": activity.get("averageHR"),
@@ -153,6 +270,14 @@ def _mean(values):
 
 def _shift_date(date, days):
     return (datetime.strptime(date, "%Y-%m-%d") - timedelta(days=days)).strftime("%Y-%m-%d")
+
+
+def _days_ago(date):
+    """Whole days between a date ("YYYY-MM-DD...") and today; the model can't do date maths reliably."""
+    if not date:
+        return None
+    then = datetime.strptime(date[:10], "%Y-%m-%d")
+    return (datetime.strptime(get_current_date(), "%Y-%m-%d") - then).days
 
 
 def get_user_current_condition(garmin, date):
@@ -312,9 +437,10 @@ def main():
     if garmin is None:
         return
 
-    current_date = get_current_date()
-    condition = get_user_current_condition(garmin, current_date)
-    print(json.dumps(condition, indent=2))
+    user_request = input("What workout do you want today? ")
+    print("Gathering your data and asking the coach (this can take a minute)...")
+    workout = build_workout(garmin, user_request)
+    print(json.dumps(workout, indent=2))
 
 if __name__ == "__main__":
     main()
