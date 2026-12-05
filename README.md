@@ -17,7 +17,7 @@ Local training coach: reads Garmin data, checks recovery, builds today's workout
 
 ## Next steps
 
-**Goal:** build a workout of the requested type (run, strength, ...) on demand, based on today's condition and recent activities.
+**Goal:** build a workout of the requested type (run, strength, ...) on demand, based on today's condition and recent activities, and send it to Garmin.
 
 Approach still to be decided.
 
