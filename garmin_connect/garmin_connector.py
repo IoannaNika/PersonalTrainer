@@ -28,9 +28,68 @@ def get_current_date():
     # format: YYYY-MM-DD
     return datetime.now().strftime("%Y-%m-%d")
 
+# Unit of each record's "value", by Garmin record typeId. Checked against real records
+# (2026-12-05): times in seconds, distances/elevation in metres (distances confirmed in the
+# Garmin app), steps as counts, streaks in days.
+# Types not listed here (swim, strength weights, cycling power) had no real records to check,
+# so their units are unknown: they are skipped with a warning instead of guessed.
+RECORD_UNITS = {
+    1: "time", 2: "time", 3: "time", 4: "time", 5: "time", 6: "time",  # running distances
+    7: "distance",   # farthest run
+    8: "distance",   # farthest ride
+    9: "elevation",  # cycling max elevation
+    11: "time",      # 40 km ride
+    12: "steps", 13: "steps", 14: "steps",  # best day / week / month
+    15: "days", 16: "days",                 # longest / current step streak
+}
+
+
+def _format_duration(seconds):
+    seconds = round(seconds)
+    hours, rest = divmod(seconds, 3600)
+    minutes, seconds = divmod(rest, 60)
+    return f"{hours}:{minutes:02d}:{seconds:02d}" if hours else f"{minutes}:{seconds:02d}"
+
+
+def _format_record_value(value, unit):
+    if unit == "time":
+        return _format_duration(value)
+    if unit == "distance":
+        return f"{round(value / 1000, 2)} km"
+    if unit == "elevation":
+        return f"{round(value)} m"
+    if unit == "steps":
+        return f"{round(value)} steps"
+    return f"{round(value)} days"
+
+
 def get_best_activity_records(garmin):
-    # TODO: Implement the logic to fetch best activity records for the user
-    raise NotImplementedError
+    """Personal records, each with the date it was set so the model can judge how old it is."""
+    records = _safe_call(garmin.get_personal_record) or []
+    # Garmin's own definitions: typeId -> name key (e.g. "pr.label.5k.run") and sport
+    record_types = {t["id"]: t for t in _safe_call(garmin.get_personal_record_types) or []}
+
+    best = []
+    for record in records:
+        type_id = record.get("typeId")
+        definition = record_types.get(type_id) or {}
+        name = (definition.get("key") or f"type {type_id}").removeprefix("pr.label.").replace(".", " ")
+        unit = RECORD_UNITS.get(type_id)
+        if unit is None:
+            print(f"Warning: skipping record '{name}': its unit hasn't been checked yet")
+            continue
+        if record.get("value") is None:
+            continue
+        # Records set in an activity carry the activity's date; others (steps) their own date
+        date = (record.get("activityStartDateTimeLocalFormatted")
+                or record.get("prStartTimeLocalFormatted") or "")
+        best.append({
+            "sport": (definition.get("sport") or "").lower() or None,
+            "record": name,
+            "result": _format_record_value(record["value"], unit),
+            "date": date[:10] or None,  # YYYY-MM-DD
+        })
+    return best
 
 EXCLUDED_ACTIVITY_TYPES = {"breathwork"}  # not training; irrelevant to planning a workout
 
