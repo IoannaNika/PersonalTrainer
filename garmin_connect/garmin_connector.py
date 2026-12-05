@@ -33,8 +33,10 @@ def get_best_activity_records(garmin):
     raise NotImplementedError
 
 def get_historical_workout_data_past_month(garmin):
-    # TODO: Implement the logic to fetch historical workout data for the user between start_date and end_date
-    raise NotImplementedError
+    end_date = get_current_date()
+    start_date = _shift_date(end_date, 29)  # 30 days including today
+    # No activitytype filter: returns all activity types (runs, rides, strength, ...)
+    return _safe_call(garmin.get_activities_by_date, start_date, end_date) or []
 
 
 def _safe_call(func, *args, **kwargs):
