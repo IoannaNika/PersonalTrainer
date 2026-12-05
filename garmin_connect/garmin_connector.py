@@ -32,11 +32,50 @@ def get_best_activity_records(garmin):
     # TODO: Implement the logic to fetch best activity records for the user
     raise NotImplementedError
 
+EXCLUDED_ACTIVITY_TYPES = {"breathwork"}  # not training; irrelevant to planning a workout
+
+
+def _summarize_activity(activity):
+    """Keep only the fields that help plan a workout, in human units."""
+    duration = activity.get("duration")  # seconds
+    summary = {
+        "date": activity.get("startTimeLocal"),
+        "type": (activity.get("activityType") or {}).get("typeKey"),
+        "duration_min": round(duration / 60, 1) if duration else None,
+        "average_hr": activity.get("averageHR"),
+        "max_hr": activity.get("maxHR"),
+        "hr_time_in_zones_min": {
+            f"zone_{i}": round(activity[f"hrTimeInZone_{i}"] / 60, 1)
+            for i in range(1, 6) if activity.get(f"hrTimeInZone_{i}") is not None
+        },
+        "moderate_intensity_minutes": activity.get("moderateIntensityMinutes"),
+        "vigorous_intensity_minutes": activity.get("vigorousIntensityMinutes"),
+        "body_battery_change": activity.get("differenceBodyBattery"),
+    }
+
+    # Distance and pace only mean something for activities that cover ground
+    # (strength reports 0.0 for both)
+    distance = activity.get("distance")  # metres
+    if distance and distance > 0:
+        summary["distance_km"] = round(distance / 1000, 2)
+        speed = activity.get("averageSpeed")  # metres per second
+        if speed and speed > 0:
+            seconds_per_km = round(1000 / speed)
+            minutes, seconds = divmod(seconds_per_km, 60)
+            summary["pace_min_per_km"] = f"{minutes}:{seconds:02d}"
+
+    return summary
+
+
 def get_historical_workout_data_past_month(garmin):
     end_date = get_current_date()
     start_date = _shift_date(end_date, 29)  # 30 days including today
     # No activitytype filter: returns all activity types (runs, rides, strength, ...)
-    return _safe_call(garmin.get_activities_by_date, start_date, end_date) or []
+    activities = _safe_call(garmin.get_activities_by_date, start_date, end_date) or []
+    return [
+        _summarize_activity(a) for a in activities
+        if (a.get("activityType") or {}).get("typeKey") not in EXCLUDED_ACTIVITY_TYPES
+    ]
 
 
 def _safe_call(func, *args, **kwargs):
