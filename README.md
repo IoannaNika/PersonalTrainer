@@ -47,4 +47,6 @@ python3 garmin_connect/garmin_connector.py --email <garmin email> --prompt-passw
 
 ## Next steps
 
+- Workout templates for training sessions
+
 **Later:** weekly plan, progression, chat, UI
